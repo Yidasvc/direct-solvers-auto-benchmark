@@ -1,57 +1,60 @@
 /*
-README — petsc8_io.hpp / 矩阵集 PETSc 二进制读取库 (C++17, 单头文件)
-=============================================================================
-用途：把 PETSc binary AIJ 矩阵读成完整、零基、按行号有序的 CSC 内存格式；
-      同时读取 PETSc Vec 右端项，支持 double 和 std::complex<double>。
-依赖：64 位 Linux/macOS POSIX pread；无需安装 PETSc/MPI/第三方库。
-编译：g++ -O3 -std=c++17 -fopenmp app.cpp -o app
-      不启用 OpenMP 时自动串行；启用后所有并行区域默认固定申请 8 线程，
-      不修改调用方的 OpenMP 全局设置，嵌套/动态线程环境也能正确运行。
+PETSc binary AIJ and Vec reader (C++17, single header)
+=====================================================
 
-最简接口：
-  #include "petsc8_io.hpp"
-  auto a = petsc8::read_csc<double>("matrix.r64.petsc");
-  auto b = petsc8::read_rhs<double>("rhs.r64.petsc"); // 可选，保留所有 RHS
-  // a.rows, a.cols, a.colptr (uint64_t), a.rowidx (uint32_t), a.values
-  // 第 c 列：k = a.colptr[c] ... a.colptr[c+1]-1；a.values[k] 对应 a.rowidx[k]
-  // b.rows, b.cols, b.values；b.values[c*b.rows+r] 为第 c 个右端项的第 r 项
-  using Z = std::complex<double>;
-  auto z = petsc8::read_csc<Z>("matrix.c128.petsc");
-  auto bz = petsc8::read_rhs<Z>("rhs.c128.petsc");
-  auto info = petsc8::inspect_matrix("matrix.c128.petsc");
-  // info.rows/cols/nnz/is_complex/index_bytes；可先判断标量类型再选择模板。
-  // nnz=0 时磁盘无法区分实/复数，inspect 返回实数；空矩阵也可用复数模板读取。
-  // 同一个矩阵的 RHS 已转换成与矩阵一致的标量类型。
-  // 可选第二参数 Options；默认 threads=8，block_bytes=8MiB，histogram_bytes=256MiB。
+Read a binary AIJ matrix into zero-based CSC storage, with row indices sorted
+within each column. The reader also loads PETSc Vec right-hand sides. Supported
+scalar types are double and std::complex<double>.
 
-磁盘规范（标准 PETSc binary，始终大端，FP64/complex128）：
-  Mat: PetscInt {1211216, rows, cols, nnz}, PetscInt row_counts[rows],
-       PetscInt column_indices[nnz]（零基）, PetscScalar values[nnz]（CSR 行顺序）。
-  Vec: PetscInt {1211214, length}, PetscScalar values[length]。
-  多列 RHS 在同一个文件内顺序存储多个等长 Vec，列顺序与源文件一致；原生
-  PETSc 可对同一 viewer 连续调用 VecLoad 读取全部列。无额外自定义文件头。
-  复数是实部/虚部交错的两个 binary64。矩阵文件只放一个 Mat 对象；不支持
-  压缩输入、FP32、PETSc dense/special nnz sentinel/negative integers。
-  支持 32/64 位磁盘 PetscInt；本集合统一 32 位，维数最大 UINT32_MAX，
-  CSC 偏移为 64 位。PETSc 标量类型不在文件头中，由模板参数指定；矩阵会
-  校验精确文件长度，向量逐对象校验。r64/c128 文件名便于人工区分。
+Requirements: 64-bit Linux or macOS with POSIX pread.
+Example build: g++ -O3 -std=c++17 -fopenmp app.cpp -o app
+OpenMP builds request eight threads by default without changing the caller's
+global OpenMP settings. Builds without OpenMP read serially.
 
-实现：8 线程分块 pread + 并行字节序转换 + 平衡行分区的稳定 CSR→CSC；
-      私有直方图超过预算或 nnz 超过 32 位时使用原子散射及原位排序，避免
-      threads*cols 内存爆炸。返回值拥有内存，允许移动/复制，RAII 释放。
-      输入会检查长度、偏移、行计数、索引和有限数值；格式/IO 错误抛
-      std::runtime_error，内存不足遵循标准容器的 std::bad_alloc。
-      对称/厄米/斜对称源矩阵在入库转换时已展开，重复坐标已相加，显式零保留。
-      读取内存需容纳输入 CSR 字节、输出 CSC、行偏移及受预算限制的直方图；
-      本库不施加进程内存上限，超大矩阵应在足够内存的计算节点读取。
-      本库读本机完整矩阵，不是 MPI 分布式装载器；读取时间受 NAS 缓存影响。
+Examples:
+    #include "petsc8_io.hpp"
+    auto a = petsc8::read_csc<double>("matrix.r64.petsc");
+    auto b = petsc8::read_rhs<double>("rhs.r64.petsc");
+    // Column c uses indices k in [a.colptr[c], a.colptr[c+1]).
+    // a.rowidx[k] is the row of a.values[k].
+    // b.values[c*b.rows + r] is row r of RHS column c.
 
-矩阵列表：matrix_paths.txt，每行矩阵路径 [空格 RHS路径]；路径无空格；
-          缺少 RHS 的行只有矩阵路径，不自动生成或改变物理右端项。
-格式参考：https://petsc.org/release/manualpages/Mat/MatLoad/
-          https://petsc.org/release/manualpages/Vec/VecLoad/
-版本：2026-11-06，矩阵集。可直接随项目复制本头文件。
-=============================================================================
+    using Z = std::complex<double>;
+    auto info = petsc8::inspect_matrix("matrix.c128.petsc");
+    auto z = petsc8::read_csc<Z>("matrix.c128.petsc");
+    auto bz = petsc8::read_rhs<Z>("rhs.c128.petsc");
+    // MatrixInfo provides rows, cols, nnz, is_complex, and index_bytes.
+    // An empty matrix has no scalar payload from which to infer its type.
+    // inspect_matrix reports it as real; the complex reader can also load it.
+
+An optional Options argument controls the reader. Defaults are eight threads,
+8 MiB I/O blocks, and a 256 MiB histogram budget.
+
+On-disk layout (standard big-endian PETSc binary):
+  Mat: PetscInt {1211216, rows, cols, nnz}, followed by PetscInt row counts,
+       zero-based PetscInt column indices, and PetscScalar values in CSR order.
+  Vec: PetscInt {1211214, length}, followed by PetscScalar values.
+  Each successive Vec represents an RHS column. Native PETSc reads it with
+  successive VecLoad calls. Complex values store interleaved real and
+  imaginary binary64 components.
+
+The matrix file must contain one Mat object. The reader supports 32- and
+64-bit disk indices, with dimensions up to UINT32_MAX and 64-bit CSC offsets.
+It validates file lengths, row counts, indices, and finite values. Supported
+scalar payloads are FP64 and complex128. Compressed files, dense Mat objects,
+and special or negative index encodings are outside this reader's format.
+Symmetric, Hermitian, and skew-symmetric inputs should be expanded to full
+AIJ storage before writing the PETSc binary file.
+
+The reader uses block pread, byte-order conversion, and a stable CSR-to-CSC
+conversion. Large private histograms fall back to atomic scatter and
+in-place sorting. Output arrays own their storage. Peak host memory includes
+both matrix representations, offsets, and temporary workspace. This is a
+single-host loader.
+
+Format references:
+    https://petsc.org/release/manualpages/Mat/MatLoad/
+    https://petsc.org/release/manualpages/Vec/VecLoad/
 */
 #ifndef MATRIX_COLLECTION_PETSC8_IO_HPP
 #define MATRIX_COLLECTION_PETSC8_IO_HPP
