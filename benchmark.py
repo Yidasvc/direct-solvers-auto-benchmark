@@ -315,6 +315,9 @@ def main():
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be positive and finite")
     args.build_dir = args.build_dir.resolve()
+    args.matrix = args.matrix.resolve()
+    if args.rhs is not None:
+        args.rhs = args.rhs.resolve()
     # Avoid replacing either input through an accidental output path collision.
     for path in (args.matrix,args.rhs):
         if path is not None and args.output.resolve() == path.resolve():
